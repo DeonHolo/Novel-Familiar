@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {chapterCacheDir,readScopedNotes} from '../local-engine/note-cache.mjs';
+test('read-only note hydration never invokes inference and filters the original scope, edition, fingerprint, proof and version',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'reader-notes-check-'));
+ t.after(async()=>{if(path.dirname(root)===os.tmpdir()&&path.basename(root).startsWith('reader-notes-check-'))await fs.rm(root,{recursive:true,force:true})});
+ const id='b'.repeat(64),book={id,edition:id,chapters:[{id:'c1',paragraphs:[{id:'p1',text:'Eve is the librarian.'},{id:'p2',text:'It is dark.'}]}]};
+ const d=chapterCacheDir(root,id,'c1');await fs.mkdir(d,{recursive:true});
+ const fact={id:'f1',kind:'character',profile:'identity',subject:'Eve',text:'Eve is the librarian.',quote:'Eve is the librarian.',chapter_id:'c1',paragraph_id:'p1'};
+ const rec={version:'valid',edition:id,chapter_id:'c1',ids:['p1','p2'],payload:{fingerprint:'model-A',facts:[fact]}};
+ await fs.writeFile(path.join(d,'1'.repeat(64)+'.json'),JSON.stringify(rec));
+ await fs.writeFile(path.join(d,'2'.repeat(64)+'.json'),JSON.stringify({...rec,payload:{fingerprint:'model-A',facts:[{...fact,id:'bad1',quote:'invented'}]}}));
+ await fs.writeFile(path.join(d,'3'.repeat(64)+'.json'),JSON.stringify({...rec,edition:'other',payload:{fingerprint:'model-A',facts:[{...fact,id:'bad2'}]}}));
+ const get=(ids,opt={})=>readScopedNotes({book,id,cache:root,model:'local',fingerprint:'model-A',version:'valid',request:{chapters:[{chapter_id:'c1',paragraph_ids:ids}]},...opt});
+ assert.deepEqual((await get(['p1','p2'])).facts,[{...fact,required_paragraph_ids:['p1','p2']}]);
+ assert.deepEqual((await get(['p1'])).facts,[]);assert.deepEqual((await get(['p2'])).facts,[]);
+ assert.deepEqual((await get(['p1','p2'],{fingerprint:'model-B'})).facts,[]);
+ assert.deepEqual((await get(['p1','p2'],{version:'invalid'})).facts,[]);
+ await assert.rejects(get(['wrong']),e=>e.status===400);await assert.rejects(get(['p1','p1']),e=>e.status===400);
+});

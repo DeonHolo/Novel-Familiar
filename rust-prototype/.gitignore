@@ -1,0 +1,13 @@
+/.tools/
+/target/
+/dist-build/
+/dist/
+/private-review/
+/local-data/
+/.qa-private/
+/importer/target/
+/local-engine/facts/target/
+/dist-review/
+/dist-review-build/
+/dist-private-review/
+/dist-private-review-build/

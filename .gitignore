@@ -1,0 +1,46 @@
+# Local/private data
+private/
+private-source/
+private-review/
+local-data/
+.qa-private/
+reader-exports/
+raw-corpus/
+test-results/
+playwright-report/
+coverage/
+.cache/
+.tools/
+target/
+dist/
+dist-build/
+build/
+node_modules/
+
+# Books and large/downloaded data
+*.epub
+*.pdf
+*.mobi
+*.azw
+*.azw3
+*.gguf
+*.safetensors
+*.zip
+*.log
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.kdbx
+secrets/
+secrets*.json
+credentials*.json
+token.json
+tokens.json
+Thumbs.db
+.DS_Store
