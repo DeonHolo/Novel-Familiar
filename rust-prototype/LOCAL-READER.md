@@ -1,6 +1,6 @@
 # Local desktop reader
 
-The browser development host uses loopback only. Preview.cmd starts it after the required Rust/WASM and native components are available; the native Windows shell separately owns its host and AppData.
+The browser development host uses loopback only. Preview.cmd starts it after required Rust/WASM and native components are available. The Windows x64 native shell owns a separate loopback host and app-data profile; the tested portable package runs without the development toolchain. Closing the app terminates its own host/worker processes.
 
 - Add a local EPUB or text-layer PDF (up to 40 MiB). EPUB spine order and supported covers are preserved. PDF uses physical-page anchors; no OCR, password removal or DRM bypass. A changed edition is separate.
 - Reading works without a model. Book imports and appearance/progress are kept local. A model request uses only acknowledged source passages. Returned evidence is verified, and constrained identity wording must preserve source attribution. Classification usefulness remains empirical.

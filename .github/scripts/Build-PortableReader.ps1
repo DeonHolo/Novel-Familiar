@@ -87,7 +87,7 @@ try {
   & (Join-Path $root 'Build-Reader.ps1') -SkipCargo
   if ($LASTEXITCODE) { throw 'WASM packaging failed.' }
   Copy-PublicDist
-  & $node --test local-engine/analysis.test.mjs qa/reader-api.test.mjs qa/note-cache.test.mjs qa/local-provider.test.mjs qa/watch-revisions.test.mjs
+  & $node --test local-engine/analysis.test.mjs qa/reader-api.test.mjs qa/note-cache.test.mjs qa/local-provider.test.mjs qa/watch-revisions.test.mjs qa/coverage-api.test.mjs qa/model-lease.test.mjs qa/packaged-assets.test.mjs
   & $node qa/fresh-library.mjs
   $env:CARGO_TARGET_DIR=Join-Path $root '.tools/windows-shell-target'
   & cargo build --manifest-path windows-app/Cargo.toml --target $hostTarget --release --locked

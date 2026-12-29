@@ -13,20 +13,93 @@ fn name_form(name:&str)->bool {
 fn speech(text:&str,name:&str)->Option<Proof>{
     if !name_form(name){return None}
     let text=text.trim();
-    // Only an unadorned direct utterance/narration. Do not turn a quote reported by
-    // somebody else, or an instruction/hypothesis, into this speaker's identity.
-    let body=if let (Some(a),Some(b))=(text.chars().next(),text.chars().next_back()) {
-        if matches!((a,b),('“','”')|('"','"')|('«','»')) {text[a.len_utf8()..text.len()-b.len_utf8()].trim()} else {text}
+    // Longer evidence is eligible only when the paragraph itself is one complete
+    // direct utterance with matching outer marks. No narrated or nested speech.
+    let (body,framed)=if let (Some(a),Some(b))=(text.chars().next(),text.chars().next_back()) {
+        if matches!((a,b),('“','”')|('"','"')|('«','»')) {
+            if text.len()<=a.len_utf8()+b.len_utf8(){return None}
+            (text[a.len_utf8()..text.len()-b.len_utf8()].trim(),true)
+        } else {(text,false)}
     }else{return None};
-    if body.contains(['"','“','”','«','»','?',';']){return None}
-    // An isolated complete sentence or the last sentence of one unambiguous
-    // utterance. Context such as "If I lied, I would say ..." never qualifies.
-    let tail=body.strip_suffix(['.','!'])?.trim_end();
-    let sentence=tail.rsplit(['.','!','。']).next()?.trim();
-    let positive=["My name is ","I am ","I'm ","I’m "].into_iter().any(|start|sentence.strip_prefix(start)==Some(name));
+    if body.contains(['"','“','”','«','»',';','‘']){return None}
+    // An apostrophe inside a word is not a quotation mark. A free-standing
+    // single/right-curly mark could delimit a nested speaker; conservatively abstain.
+    let chars:Vec<char>=body.chars().collect();
+    if chars.iter().enumerate().any(|(i,&c)| (c==char::from(39u8)||c=='’') &&
+        !(i>0&&i+1<chars.len()&&chars[i-1].is_alphabetic()&&chars[i+1].is_alphabetic())) {return None}
+    // Whole-utterance checks intentionally over-reject ambiguous language.
+    // Never remove a qualification or retraction that follows an introduction.
+    let lowered=body.to_lowercase();
+    let tokens=lowered.split(|c:char|!c.is_alphanumeric()).filter(|x|!x.is_empty()).collect::<Vec<_>>();
+    if tokens.iter().any(|w|["if","imagine","suppose","pretend","pretended","quote","quoted","recite","recited","rehearse","hypothetical",
+        "not","never","lied","lie","lying","fake","false","joke","joked","joking","kidding","alias","pseudonym","actually","instead","formerly",
+        "mistaken","mistake","wrong","retract","retracted","correction","misheard","example","roleplay"].contains(w)){return None}
+    let normalized=format!(" {} ",tokens.join(" "));
+    if [" would say "," supposed to say "," repeat after "," the words "," say that "," be lying "," told me "," told us "," he said ",
+        " she said "," they said "," you said "," said that "," as if "," made up "," real name "," call me "," calls me ",
+        " name belonged "," or maybe "," or am "," or was "," isn t "," wasn t "," thought i "," dream about "," the script "," the letter reads "," the message reads "," the story goes "," i mean "]
+        .iter().any(|q|normalized.contains(q)){return None}
+    // Identify COMPLETE sentences, not substrings or a question. Later ordinary
+    // sentences/questions may remain part of the same direct utterance, but
+    // an unframed passage must be a single standalone self-identification.
+    let mut units=Vec::new();
+    let mut start=0usize;
+    for (i,c) in body.char_indices(){
+        if !".!?。！？…".contains(c){continue}
+        let piece=body[start..i].trim();
+        if !piece.is_empty(){units.push((piece,c));}
+        start=i+c.len_utf8();
+    }
+    if !body[start..].trim().is_empty()||(!framed&&units.len()!=1){return None}
+    let starters=["My name is ","my name is ","I am ","I'm ","I’m "];
+    // A neutral direct-address opener may introduce the same complete clause:
+    // "Hello, my name is ..." is not narrated/reported speech. Restrict openers
+    // explicitly rather than match arbitrary embedded "I am" substrings.
+    let openers=["hello","hi","hey","hello there","hi there","hey there","greetings",
+        "good morning","good afternoon","good evening","nice to meet you","pleased to meet you",
+        "listen","look","please","anyway","thanks","pardon","excuse me","sorry","alright",
+        "all right","okay","ok","well","ah","oh","welcome","indeed","sure","right","now","first","first of all"];
+    // A direct outer quote can still contain reported speech. Before the first
+    // positive name clause, accept only explicitly neutral greetings, hesitation,
+    // or an unmistakable first-person re-introduction prelude. Do not infer that
+    // arbitrary earlier sentences (e.g. a message being read) share attribution.
+    let neutral_before=|line:&str|{
+        let lower=line.to_ascii_lowercase().replace('’',"'");
+        let t=lower.trim();
+        if openers.contains(&t)||["i","um","uh","erm","we meet again","hello again","good to meet you",
+            "pleasure to meet you","long time no see","i am pleased to meet you","i am glad to meet you",
+            "let me introduce myself","allow me to introduce myself","i should introduce myself",
+            "i will introduce myself","let's start again","let us start again","let me start again",
+            "let's begin again","let me try again"].contains(&t){return true}
+        let Some((lead,tail))=t.split_once(',') else{return false};
+        if !["let's start again","let us start again","let me start again",
+             "let's begin again","let me try again","let me introduce myself"].contains(&tail.trim()){return false}
+        let words:Vec<_>=lead.split_whitespace().collect();
+        // Generic bounded first-person disclosure framing, not a quoted claim
+        // from another narrator. Exact token set; no arbitrary named subject.
+        (lead.starts_with("i ")||lead.starts_with("while i ")||lead.starts_with("although i "))
+            && words.windows(2).any(|pair|pair==["my","name"])
+            && words.iter().all(|w|["i","while","although","my","name","gave","you","already","have",
+                "had","mentioned","just","now","earlier","before","previously","told","said","shared",
+                "the","first","time"].contains(w))
+    };
+    let mut positive=false;
+    for (line,end) in units {
+        let clause=if let Some((lead,rest))=line.split_once(','){
+            if openers.contains(&lead.trim().to_ascii_lowercase().as_str()){Some(rest.trim_start())}
+            else{None}
+        }else{Some(line)};
+        let candidate=clause.and_then(|c|starters.iter().find_map(|prefix|c.strip_prefix(prefix))).filter(|c|name_form(c));
+        if let Some(candidate)=candidate{
+            // Named first-person clauses conflict if the utterance supplies another
+            // named identity. A questioned identity never qualifies.
+            if candidate!=name||!matches!(end,'.'|'!'|'。'|'！'){return None}
+            positive=true;
+        }else if !positive && (matches!(end,'?'|'？')||!neutral_before(line)){
+            return None
+        }
+    }
     if !positive{return None}
-    let lower=body.to_lowercase();
-    if [" if ","imagine","suppose","pretend","would say","supposed to say","repeat after","the words","a lie","not my name","quote","say that","be lying"].iter().any(|s|format!(" {lower} ").contains(s)){return None}
     Some(Proof{shape:"self_introduction",slot:name.into(),variants:vec![
         format!("The speaker gives the name {name}."),format!("The speaker introduces themselves as {name}."),
         format!("The speaker introduces themself as {name}."),format!("The speaker gives their name as {name}."),
@@ -90,4 +163,55 @@ use super::*;
 #[test]fn reputed_or_hypothetical_never_promoted(){for s in ["They said Oren was the captain.","Oren was not the captain.","If Oren was the captain.","Oren was the captain?","Oren was the captain of the docks before his arrest.","Oren was the captain’s brother.","Oren was the captain. Or so they said."]{assert!(role(s,"Oren").is_none(),"{s}");}}
 #[test]fn self_name_is_not_alias(){for x in ["“My name is Rina.”","I am Rina.","“We meet again. I am Rina.”"]{let p=speech(x,"Rina").unwrap();assert!(p.variants.iter().all(|s|s.starts_with("The speaker")));}for x in ["If asked, say 'I am Rina.'","“If I lied. I am Rina.”","“I am Rina?”","I am Rina's sibling.","She wrote: “I am Rina.”","“I am not Rina.”","Rina looked at the gate."]{assert!(speech(x,"Rina").is_none(),"{x}");}}
 #[test]fn no_arbitrary_identity(){assert!(role("Rina sat on the throne.","Rina").is_none());assert!(role("Rina was the architect or the captain.","Rina").is_none());}
+
+#[test]fn complete_named_introduction_can_precede_later_same_speaker_question(){
+    let s="\"Welcome. My name is Rin Vale. Please take a seat! Where are you headed?\"";
+    let p=speech(s,"Rin Vale").expect("one direct utterance contains a complete positive introduction");
+    assert_eq!(p.shape,"self_introduction");
+    assert!(p.variants.contains(&"The speaker introduces themselves as Rin Vale.".to_string()));
+    assert!(speech("“I am Rin Vale. May I help you?”","Rin Vale").is_some());
+    assert!(speech("“I’m O’Neil. Are you ready?”","O’Neil").is_some());
+    assert!(speech("“Hello, my name is Rin Vale. Where are you headed?”","Rin Vale").is_some());
+    assert!(speech("“Ah… I… While I shared my name earlier, let’s begin again. I am Rin Vale.”","Rin Vale").is_some());
+    assert!(speech("“Um... I already shared my name earlier, let me start again. I am Rin Vale.”","Rin Vale").is_some());
+    assert!(speech("“Listen, my name is Rin Vale. I'm from the harbor. May I help you?”","Rin Vale").is_some());
+}
+#[test]fn questions_qualifications_retractions_and_other_speakers_are_not_identification(){
+    for x in [
+        "“My name is Rin Vale? What a coincidence!”",
+        "“My name is Rin Vale… Where were you?”",
+        "“A reporter wrote… Hello, my name is Rin Vale.”",
+        "“Hypothetically, my name is Rin Vale. Who knows?”",
+        "“They say, my name is Rin Vale. What do you think?”",
+        "“Listen, my name is Rin Vale? What a coincidence!”",
+        "“Listen, my name is Rin Vale. I am Lena Thorn.”",
+        "“Okay, my name is Rin Vale. It was a joke.”",
+        "“I am Rin Vale. I am not Rin Vale.”",
+        "“My name is Rin Vale. That was a lie.”",
+        "“I am Rin Vale. Just kidding!”",
+        "“I am Rin Vale. My name is Lena Thorn.”",
+        "“I am Rin Vale. Call me Lena Thorn.”",
+        "“If I were there. I am Rin Vale.”",
+        "“He said the words. I am Rin Vale.”",
+        "My name is Rin Vale. Are you the captain?",
+        "“My name is Rin Vale.” said the scout.",
+        "“My name is Rin Vale.” “Who are you?”",
+        "“The letter said 'My name is Rin Vale.' Did you understand?”",
+        "“Repeat after me. My name is Rin Vale.”",
+        "“My name is Rin Vale, but here is a different story.”",
+        "“My name is Rin Vale.” The narrator looked away.",
+        "“My name is Rin Vale. I had a fake name before.”",
+        "“This is an example. My name is Rin Vale.”",
+        "“The letter reads. My name is Rin Vale.”",
+        "“The message on the wall reads. Hello, my name is Rin Vale. What an odd message.”",
+        "“The sign displayed a greeting. Hi, my name is Rin Vale. Do you see it?”",
+        "“These were the words in the file. Greetings. My name is Rin Vale.”",
+        "“Hi. The visitor recounted his introduction. My name is Rin Vale.”",
+        "Earlier a message appeared. My name is Rin Vale.",
+        "“My name is Rin Vale. Correction. It is Lena.”",
+        "“My name is Rin Vale. I mean, Lena.”",
+        r#"""#,
+        "“”"
+    ] {assert!(speech(x,"Rin Vale").is_none(),"{x}");}
+}
 }

@@ -1,6 +1,6 @@
 # Windows portable release and update channel
 
-**Status:** signer and packaging helpers exist; CI only is enabled initially. Windows portable launch is still being verified; the native Windows executable must be tested on MSVC. No remote repository, GitHub workflow run, published release, production signing key, network update checker or automatic installer has been created here.
+**Status:** the private repository holds source and CI-only workflow. The Windows x64 portable shell passed local MSVC/WebView2 launch, local EPUB/PDF reading and owned process shutdown. Signed artifact preparation was independently verified with disposable QA keys; no production signing key, published release or active automatic updater is configured.
 
 ## Portable build (no release)
 

@@ -37,6 +37,7 @@ node_modules/
 *.p12
 *.pfx
 *.kdbx
+*.lnk
 secrets/
 secrets*.json
 credentials*.json

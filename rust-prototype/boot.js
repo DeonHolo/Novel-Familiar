@@ -2,7 +2,7 @@ import init from './pkg/iggy_reader.js';
 
 // The browser only talks to its own loopback reader. No third-party fetches, remote
 // fonts, path picks or configurable model URLs here. A request may never redirect.
-let controller;
+let controller,modelLease;
 // Keep technical API errors out of the reading experience. Never show a raw
 // server exception, path, parser diagnostic or model output as an error message.
 const messageFor = (path, code, raw) => {
@@ -51,9 +51,10 @@ window.readerLocal = async (method, path, payload) => {
   const analyzing=path.endsWith('/analyze');
   if (analyzing) { controller?.abort(); controller=new AbortController(); }
   const options={method,cache:'no-store',mode:'same-origin',credentials:'same-origin',redirect:'error'};
-  if(analyzing) options.signal=controller.signal;
+  if(analyzing) {options.signal=controller.signal;modelLease??=crypto.randomUUID();}
   if(method==='POST') {
     options.headers={'Content-Type':typeof payload==='string'?'application/json':'application/octet-stream'};
+    if(analyzing)options.headers['X-Reader-Lease']=modelLease;
     options.body=payload;
   }
   let r;
@@ -63,13 +64,18 @@ window.readerLocal = async (method, path, payload) => {
   if(!r.ok){
     let reason;
     try{ const j=await r.json();
-      if(analyzing && r.status===422 && j.code==='no_evidence') return JSON.stringify({facts:[],cached:false,model:'',no_evidence:true});
+      if(analyzing&&r.status===422&&['inconclusive_note','no_evidence'].includes(j.code))return JSON.stringify({facts:[],cached:false,model:j.model||'',fingerprint:j.fingerprint||'',version:j.version||'',no_evidence:true,coverage_status:'inconclusive'});
       reason=messageFor(path, j.code, typeof j.error==='string'?j.error:'');}catch{}
     throw Error(reason||messageFor(path, '', ''));
   }
   return await r.text();
 };
-window.readerStopAnalysis=()=>{controller?.abort();controller=undefined;};
+window.readerStopAnalysis=()=>{
+  const token=modelLease;modelLease=undefined;controller?.abort();controller=undefined;
+  if(!token)return; // A reader-only tab makes no background requests on pause/close.
+  void fetch('/api/model/release',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),mode:'same-origin',credentials:'same-origin',redirect:'error',keepalive:true,cache:'no-store'}).catch(()=>{});
+};
+window.addEventListener('pagehide',window.readerStopAnalysis);
 init().catch(() => {
   const p = document.createElement('p');
   p.textContent = "Couldn't open Novel Familiar. Reopen the app and try again.";

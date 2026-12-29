@@ -1,4 +1,4 @@
-[CmdletBinding()]param([switch]$RuntimeOnly,[string]$InferenceDir=$env:READER_INFERENCE_DIR,[ValidateSet('e2b','12b')][string]$Model='e2b')
+[CmdletBinding()]param([switch]$RuntimeOnly,[string]$InferenceDir=$env:READER_INFERENCE_DIR,[ValidateSet('e2b','e4b','12b')][string]$Model='e2b')
 $ErrorActionPreference='Stop'
 $dir=Join-Path (Split-Path $PSScriptRoot) '.tools\inference'
 if($InferenceDir){
@@ -27,5 +27,8 @@ if(!$RuntimeOnly -and $Model -eq '12b') {
 }
 if(!$RuntimeOnly -and $Model -eq 'e2b'){
     $null=Receive-Pinned 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf?download=true' 'gemma-4-E2B-it-Q4_0.gguf' 2841481184 '8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52'
+}
+if(!$RuntimeOnly -and $Model -eq 'e4b'){
+    $null=Receive-Pinned 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf?download=true' 'gemma-4-E4B-it-Q4_0.gguf' 4590807392 'a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2'
 }
 Write-Host 'Setup complete. No Windows service installed. Model starts on explicit analysis only.'

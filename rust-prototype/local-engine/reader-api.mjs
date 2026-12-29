@@ -67,10 +67,23 @@ function streamLocal(req,res,p,info,type){
  res.writeHead(status,{...headers,'Content-Length':end-start+1});if(req.method==='HEAD'){res.end();return}
  const file=fs.createReadStream(p,{start,end});file.on('error',()=>res.destroy());res.on('close',()=>file.destroy());file.pipe(res);
 }
-export function makeReaderApi({root,port,dataRoot=path.join(root,'local-data','reader-v1')}){
+// The single local inference service can be shared by several tabs. Only the
+// current lease may release it; a delayed unload must never kill a newer job.
+const validLease=v=>typeof v==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
+export class ReaderModelLease {
+  owner='';controller=null;releasing=false;
+  begin(token,controller){if(this.releasing)fail(409,'analysis_busy','AI notes are stopping. Try again.');this.owner=token||'';this.controller=controller;}
+  finish(job){if(this.controller===job)this.controller=null;}
+  async release(token,stop){if(!validLease(token)||!this.owner||this.owner!==token||this.releasing)return false;
+    this.owner='';this.releasing=true;const job=this.controller;this.controller=null;job?.abort();
+    try{await stop();return true;}finally{this.releasing=false;}
+  }
+}
+export function makeReaderApi({root,port,dataRoot=path.join(root,'local-data','reader-v1'),disableGeneration=false}){
  const library=path.resolve(dataRoot,'books'),stage=path.resolve(dataRoot,'stage'),cache=path.resolve(dataRoot,'analysis');
  const binary=path.join(root,'target','release',process.platform==='win32'?'reader-import.exe':'reader-import');
- let importing=false,activeAnalysis=false;
+ let importing=false,activeAnalysis=false,latestVersion='';const lease=new ReaderModelLease();
+ const engineVersion=async()=>{latestVersion=await readerAnalysisVersion(root);return latestVersion;};
  // Books are immutable per content SHA. Keep at most two parsed books and a
  // 64 MiB encoded-size budget, rather than re-reading a long novel for every
  // small analysis batch. This cache never changes a user's reading scope.
@@ -105,15 +118,23 @@ export function makeReaderApi({root,port,dataRoot=path.join(root,'local-data','r
     if(format==='epub')await rm(source);await rename(temp,dir);return {book:meta,duplicate:false}
   }finally{if(path.dirname(temp)===stage&&path.basename(temp).startsWith('import-'))await rm(temp,{recursive:true,force:true})}
  }
- async function statusModel(){try{const {localModelStatus}=await import('./provider.mjs');const s=await localModelStatus();
-  if((process.env.READER_REVIEW_GATE==='1'||!process.env.READER_TEST_STORE)&&s?.available===true){
-    let verified=false;try{const r=await readJson(path.join(root,'.tools','model-review-receipt.json')),version=await readerAnalysisVersion(root);verified=!!version&&r?.validated===true&&r.fingerprint===s.fingerprint&&r.analysis_version===version}catch{}
-    if(!verified){
-      let reason='You can read now. AI notes are still being tested.';
-      try{const stop=await readJson(path.join(root,'.tools','model-review-stop.json'));if(stop.fingerprint===s.fingerprint&&stop.code==='system_memory')reason='AI notes are off. This model needed more free memory.'}catch{}
-      return {available:false,model:clips(s.model,180),fingerprint:clips(s.fingerprint,1024),reason};
+ async function statusModel(){try{
+  const {localModelStatus,MODEL,FINGERPRINT}=await import('./provider.mjs');
+  const configured={model:clips(MODEL,180),fingerprint:clips(FINGERPRINT,1024)};
+  if(disableGeneration)return {...configured,available:false,reason:'AI notes are paused.'};
+  if(process.env.READER_REVIEW_GATE==='1'||!process.env.READER_TEST_STORE){
+    // The first actual blocker is quality clearance, not the user's free RAM.
+    // With no matching receipt reading-only status requires no CUDA/GPU utility,
+    // weights, hashes or native validator child, regardless of candidate size.
+    let verified=false;try{const receipt=await readJson(path.join(root,'.tools','model-review-receipt.json'));
+      if(receipt?.validated===true&&receipt.fingerprint===FINGERPRINT){const version=await engineVersion();verified=!!version&&receipt.analysis_version===version;}
+    }catch{}
+    if(!verified){let reason='You can read now. AI notes are still being tested.';
+      try{const stop=await readJson(path.join(root,'.tools','model-review-stop.json'));if(stop.fingerprint===FINGERPRINT&&stop.code==='system_memory')reason='AI notes are off. This model needed more free memory.'}catch{}
+      return {...configured,available:false,reason};
     }
   }
+  const s=await localModelStatus();
   return {available:s?.available===true,model:clips(s?.model,180),fingerprint:clips(s?.fingerprint,1024),...(s?.available?{}:{reason:({runtime_missing:'The AI model is not installed.',model_missing_or_incomplete:'The AI model is not ready yet.',insufficient_free_memory:'Reading is ready. Close other apps to free memory for AI notes.',insufficient_gpu_memory:'Reading is ready. Close GPU-heavy apps to free memory for AI notes.'})[s?.reason]||'No local model is ready.'})}
  }catch{return {available:false,model:'',reason:'No local model is ready.'}}}
  async function route(req,res){
@@ -130,10 +151,17 @@ export function makeReaderApi({root,port,dataRoot=path.join(root,'local-data','r
      const r=await storeImport(file,format,name);return json(res,r.duplicate?200:201,r)
    }finally{importing=false}
   }
+  if(req.method==='POST'&&p==='/api/model/release'){
+    if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'file_type','Expected JSON.');
+    let obj;try{obj=JSON.parse((await readBody(req,256)).toString('utf8'))}catch(e){if(e.status)throw e;fail(400,'invalid_request','Invalid reader session.')}
+    if(!validLease(obj?.token))fail(400,'invalid_request','Invalid reader session.');
+    try{const released=await lease.release(obj.token,async()=>{const {stopLocalModel}=await import('./provider.mjs');await stopLocalModel();});return json(res,200,{released});}
+    catch{fail(503,'model_stopping','AI notes are stopping.');}
+  }
   const get=req.method==='GET'||req.method==='HEAD';
   if(get&&p==='/api/health')return json(res,200,{service:'iggy-reader-local',schema:1,...(/^[a-z0-9-]{16,128}$/i.test(process.env.READER_INSTANCE_ID||'')?{instance_id:process.env.READER_INSTANCE_ID}:{}),worktree_id:digest(fs.realpathSync(root).split(path.sep).join('/').toLowerCase())},req.method==='HEAD');
   if(get&&p==='/api/books')return json(res,200,{books:await list()},req.method==='HEAD');
-  if(get&&p==='/api/model')return json(res,200,await statusModel(),req.method==='HEAD');
+  if(get&&p==='/api/model')return json(res,200,{...await statusModel(),version:latestVersion},req.method==='HEAD');
   const match=/^\/api\/books\/([0-9a-f]{64})(?:\/(cover|source|analyze|notes))?$/.exec(p);
   if(!match) return fail(404,'not_found','Not found.');
   const [,id,action]=match,dir=await safeDoc(id),meta=await readJson(path.join(dir,'meta.json'));
@@ -143,13 +171,17 @@ export function makeReaderApi({root,port,dataRoot=path.join(root,'local-data','r
   if(req.method==='POST'&&action==='notes'){
     if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'file_type','Expected JSON.');
     let request;try{request=JSON.parse((await readBody(req,512*1024)).toString('utf8'))}catch(e){if(e.status)throw e;fail(400,'invalid_request','Invalid note selection.')}
-    const ms=await statusModel(),version=await readerAnalysisVersion(root);
-    return json(res,200,await readScopedNotes({book:await loadBook(dir,id),cache,id,request,model:ms.model,fingerprint:ms.fingerprint,version}));
+    const book=await loadBook(dir,id),base={book,cache,id,request};
+    // A normal reader with no generated data never invokes the native evidence
+    // binary, model resource probe or GPU status tool to ask for existing notes.
+    if(!await known(path.join(cache,id)))return json(res,200,await readScopedNotes({...base,model:'',fingerprint:'',version:''}));
+    const {MODEL,FINGERPRINT}=await import('./provider.mjs');const version=await engineVersion();
+    return json(res,200,await readScopedNotes({...base,model:MODEL,fingerprint:FINGERPRINT,version}));
   }
   if(req.method==='POST'&&action==='analyze'){
     if(req.headers['content-type']?.split(';')[0]!=='application/json')return fail(415,'file_type','Expected JSON.');
     let q;try{q=JSON.parse((await readBody(req,32768)).toString('utf8'))}catch(e){if(e.status)throw e;fail(400,'invalid_request','Invalid analysis request.')}
-    if(!q||typeof q.chapter_id!=='string'||!Array.isArray(q.paragraph_ids)||!q.paragraph_ids.length||q.paragraph_ids.length>32||q.paragraph_ids.some(s=>typeof s!=='string'||s.length>1024)||new Set(q.paragraph_ids).size!==q.paragraph_ids.length)fail(400,'invalid_scope','Choose one to 32 read passages.');
+    if(!q||(q.retry!==undefined&&typeof q.retry!=='boolean')||typeof q.chapter_id!=='string'||!Array.isArray(q.paragraph_ids)||!q.paragraph_ids.length||q.paragraph_ids.length>32||q.paragraph_ids.some(s=>typeof s!=='string'||s.length>1024)||new Set(q.paragraph_ids).size!==q.paragraph_ids.length)fail(400,'invalid_scope','Choose one to 32 read passages.');
     const book=await loadBook(dir,id),chapter=book.chapters.find(c=>c.id===q.chapter_id);if(!chapter)fail(400,'invalid_scope','Unknown chapter.');
     const wanted=new Set(q.paragraph_ids),passages=chapter.paragraphs.filter(p=>wanted.has(p.id));if(passages.length!==wanted.size)fail(400,'invalid_scope','Unknown passage in this chapter.');
     if(passages.reduce((n,p)=>n+p.text.length,0)>48000)fail(413,'scope_too_large','Choose fewer passages.');
@@ -157,20 +189,37 @@ export function makeReaderApi({root,port,dataRoot=path.join(root,'local-data','r
     const args={book:{id,edition:meta.edition,title:meta.title,author:meta.author,format:meta.format},chapter:{id:chapter.id,title:chapter.title},passages,model:ms.fingerprint,modelName:ms.model};
     if(!ms.fingerprint)fail(503,'model_unavailable',ms.reason||'The local model version could not be verified.');
     const {analysisCacheKey,analyzeChapter}=await import('./analysis.mjs');const key=await analysisCacheKey(args);if(!idPattern.test(key))fail(500,'configuration','Analysis cache is unavailable.');
-    const version=await readerAnalysisVersion(root),cdir=chapterCacheDir(cache,id,chapter.id),file=path.join(cdir,key+'.json');const prev=await known(file);if(prev){const saved=await readJson(file);if(version&&saved.version===version&&saved.payload?.fingerprint===ms.fingerprint&&saved.edition===book.edition)return json(res,200,{...saved.payload,cached:true})}
+    const version=await engineVersion(),cdir=chapterCacheDir(cache,id,chapter.id),file=path.join(cdir,key+'.json');const prev=await known(file);if(prev){const saved=await readJson(file);const ids=passages.map(x=>x.id),source=new Map(passages.map(x=>[x.id,x.text]));
+      const sameScope=Array.isArray(saved.ids)&&saved.ids.length===ids.length&&saved.ids.every((s,i)=>s===ids[i]);
+      const rows=saved.payload?.facts,status=saved.coverage||'partial';
+      const validRows=Array.isArray(rows)&&rows.every(f=>f?.chapter_id===chapter.id&&source.has(f.paragraph_id)&&typeof f.id==='string'&&typeof f.quote==='string'&&f.quote.trim()&&source.get(f.paragraph_id).includes(f.quote));
+      const validCoverage=(status==='complete'&&rows?.length>0)||(['empty','inconclusive'].includes(status)&&rows?.length===0)||status==='partial';
+      if(version&&saved.version===version&&saved.payload?.fingerprint===ms.fingerprint&&saved.edition===book.edition&&saved.chapter_id===chapter.id&&sameScope&&validRows&&validCoverage){
+      if(status==='inconclusive'&&q.retry!==true)return json(res,422,{code:'inconclusive_note',error:'No reliable reminder could be verified here.',fingerprint:ms.fingerprint,model:ms.model,version});
+      if(!(q.retry===true&&['partial','inconclusive'].includes(status)))return json(res,200,{...saved.payload,version,coverage_status:status,cached:true});
+    }}
+    const record=async(payload,coverage)=>{
+      if(!version)return;
+      await mkdir(cdir,{recursive:true});const tmp=path.join(cdir,key+'-'+randomUUID()+'.tmp');
+      try{await writeFile(tmp,JSON.stringify({version,edition:book.edition,chapter_id:chapter.id,ids:passages.map(p=>p.id),coverage,payload}),{flag:'wx'});await rename(tmp,file)}finally{await rm(tmp,{force:true})}
+    };
     if(!ms.available)fail(503,'model_unavailable',ms.reason||'No local model is ready.');
-    if(activeAnalysis)fail(409,'analysis_busy','Another analysis is already running.');
-    activeAnalysis=true;const controller=new AbortController(),stop=()=>{if(!res.writableEnded)controller.abort()};res.once('close',stop);
+    if(activeAnalysis||lease.releasing)fail(409,'analysis_busy','Another analysis is already running.');
+    const owner=req.headers['x-reader-lease'];if(owner!==undefined&&!validLease(owner))fail(400,'invalid_request','Invalid reader session.');
+    if(req.aborted||res.destroyed)fail(408,'cancelled','AI notes paused.');
+    activeAnalysis=true;const controller=new AbortController(),stop=()=>{if(!res.writableEnded)controller.abort()};lease.begin(owner,controller);res.once('close',stop);
     const timeout=setTimeout(()=>controller.abort(),6*60*1000);
     try{const result=await analyzeChapter({...args,checkpointDir:path.join(dataRoot,'evidence-selections'),signal:controller.signal});if(controller.signal.aborted)fail(408,'cancelled','Local analysis was stopped.');
      if(!Array.isArray(result?.facts)||result.facts.some(f=>!f||f.chapter_id!==chapter.id||!passages.some(p=>p.id===f.paragraph_id&&typeof f.quote==='string'&&f.quote.trim()&&p.text.includes(f.quote))))fail(422,'analysis_invalid','Could not verify the generated facts against the selected text.');
      const payload={facts:result.facts.map(f=>({...f,required_paragraph_ids:passages.map(p=>p.id)})),model:ms.model,fingerprint:ms.fingerprint,cached:result.generated_chunks===0&&result.cached_chunks>0,provenance:clips(result.provenance,120),generated_chunks:result.generated_chunks||0,cached_chunks:result.cached_chunks||0};
      for(const k of ['rejected','summarized','summary_rejected','summary_unavailable'])if(Number.isSafeInteger(result?.[k]))payload[k]=result[k];
-     if(payload.summary_unavailable>0){payload.cached=false;return json(res,200,payload)}
-     await mkdir(cdir,{recursive:true});const tmp=path.join(cdir,key+'-'+randomUUID()+'.tmp');try{await writeFile(tmp,JSON.stringify({version,edition:book.edition,chapter_id:chapter.id,ids:passages.map(p=>p.id),payload}),{flag:'wx'});await rename(tmp,file)}finally{await rm(tmp,{force:true})}
+     payload.version=version;payload.coverage_status=payload.summary_unavailable>0?'partial':(payload.facts.length?'complete':'empty');
+     if(payload.coverage_status==='partial')payload.cached=false;
+     if(payload.coverage_status==='empty')payload.no_evidence=true;
+     await record(payload,payload.coverage_status);
      return json(res,200,payload)
-    }catch(e){if(controller.signal.aborted)fail(408,'cancelled','Local analysis was stopped.');if(e.status)throw e; if(e.code==='no_grounded_model_selections')fail(422,'no_evidence','No reliable reminder could be found here.'); if(e.code==='insufficient_free_memory'||e.code==='insufficient_gpu_memory')fail(503,'model_busy','Reading is ready. Close other apps to free memory for AI notes, then try again.'); fail(502,'analysis_failed','Local analysis did not finish. No previous result was replaced.')}
-    finally{clearTimeout(timeout);res.removeListener('close',stop);activeAnalysis=false}
+    }catch(e){if(controller.signal.aborted)fail(408,'cancelled','Local analysis was stopped.');if(e.status)throw e; if(e.code==='no_grounded_model_selections'){await record({facts:[],no_evidence:true,coverage_status:'inconclusive',fingerprint:ms.fingerprint,model:ms.model},'inconclusive');return json(res,422,{code:'inconclusive_note',error:'No reliable reminder could be verified here.',fingerprint:ms.fingerprint,model:ms.model,version});} if(e.code==='insufficient_free_memory'||e.code==='insufficient_gpu_memory')fail(503,'model_busy','Reading is ready. Close other apps to free memory for AI notes, then try again.'); fail(502,'analysis_failed','Local analysis did not finish. No previous result was replaced.')}
+    finally{clearTimeout(timeout);res.removeListener('close',stop);lease.finish(controller);activeAnalysis=false}
   }
   fail(404,'not_found','Not found.');
  }

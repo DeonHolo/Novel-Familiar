@@ -21,3 +21,14 @@ test('read-only note hydration never invokes inference and filters the original 
  assert.deepEqual((await get(['p1','p2'],{version:'invalid'})).facts,[]);
  await assert.rejects(get(['wrong']),e=>e.status===400);await assert.rejects(get(['p1','p1']),e=>e.status===400);
 });
+
+test('completed-empty, incomplete summary and inconclusive evidence are distinct; no scope or model crossover',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'reader-coverage-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const id='a'.repeat(64),book={id,edition:id,chapters:[{id:'c',paragraphs:[{id:'p1',text:'A.'},{id:'p2',text:'B.'}]}]};
+ const dir=chapterCacheDir(root,id,'c');await fs.mkdir(dir,{recursive:true});const rec={version:'v1',edition:id,chapter_id:'c',ids:['p1','p2'],payload:{fingerprint:'m1',facts:[]}};
+ for(const [i,status] of ['empty','partial','inconclusive'].entries())await fs.writeFile(path.join(dir,String(i+1).repeat(64)+'.json'),JSON.stringify({...rec,coverage:status}));
+ await fs.writeFile(path.join(dir,'4'.repeat(64)+'.json'),JSON.stringify({...rec,coverage:'complete',payload:{fingerprint:'m1',facts:[{id:'x',chapter_id:'c',paragraph_id:'p2',quote:'invented'}]}}));
+ const get=(ids,x={})=>readScopedNotes({id,book,cache:root,model:'local',fingerprint:'m1',version:'v1',request:{chapters:[{chapter_id:'c',paragraph_ids:ids}]},...x});
+ assert.deepEqual((await get(['p1','p2'])).coverage.map(r=>r.status).sort(),['empty','inconclusive','partial']);
+ for(const result of [await get(['p1']),await get(['p1','p2'],{fingerprint:'m2'}),await get(['p1','p2'],{version:'v2'})])assert.deepEqual(result.coverage,[]);
+});

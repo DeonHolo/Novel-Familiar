@@ -12,7 +12,7 @@ try {
   & (Join-Path $PSScriptRoot 'Build-Reader.ps1')
   if ($LASTEXITCODE) { exit $LASTEXITCODE }
   if ($Test) {
-    & node --test qa/reader-api.test.mjs qa/note-cache.test.mjs qa/local-provider.test.mjs local-engine/analysis.test.mjs
+    & node --test qa/reader-api.test.mjs qa/coverage-api.test.mjs qa/note-cache.test.mjs qa/local-provider.test.mjs qa/model-lease.test.mjs qa/watch-revisions.test.mjs qa/packaged-assets.test.mjs local-engine/analysis.test.mjs
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
   }
 } finally { Pop-Location }

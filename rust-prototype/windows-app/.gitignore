@@ -3,3 +3,4 @@
 *.dll
 /private-profile/
 /host-check/target/
+/gen/

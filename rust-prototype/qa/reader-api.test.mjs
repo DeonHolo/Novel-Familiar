@@ -38,3 +38,14 @@ test('local-library host and origin controls, metadata, passage scope, original 
  }
  assert.deepEqual(Object.keys(JSON.parse((await request('/api/books/not-an-id')).body)).sort(),['code','error']);
 });
+test('normal library checks its proof receipt before any GPU tool, native validator or inference child',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'reader-review-gate-')),p=path.join(root,'.tools');await mkdir(p);
+ const old=process.env.READER_REVIEW_GATE;process.env.READER_REVIEW_GATE='1';
+ const child=(await import('node:child_process')).default,{syncBuiltinESMExports}=await import('node:module');
+ const methods=['spawn','exec','execFile','spawnSync','execSync','execFileSync','fork'],original=new Map();let subprocesses=0;
+ for(const m of methods){original.set(m,child[m]);child[m]=()=>{subprocesses++;throw Error('reading-only status attempted child')}}
+ syncBuiltinESMExports();let api;const server=http.createServer((q,r)=>api(q,r));server.listen(0,'127.0.0.1');await once(server,'listening');const port=server.address().port;
+ t.after(async()=>{for(const [m,fn] of original)child[m]=fn;syncBuiltinESMExports();if(old===undefined)delete process.env.READER_REVIEW_GATE;else process.env.READER_REVIEW_GATE=old;server.closeAllConnections();await new Promise(r=>server.close(r));if(path.dirname(root)===os.tmpdir()&&path.basename(root).startsWith('reader-review-gate-'))await rm(root,{recursive:true,force:true})});
+ api=makeReaderApi({root,port});const check=async()=>{const r=await fetch('http://127.0.0.1:'+port+'/api/model');assert.equal(r.status,200);const s=await r.json();assert.equal(s.available,false);assert.equal(s.version,'');assert.match(s.reason,/still being tested/);assert.ok(s.fingerprint)};
+ await check();await writeFile(path.join(p,'model-review-receipt.json'),JSON.stringify({validated:true,fingerprint:'wrong-profile',analysis_version:'incorrect'}));await check();assert.equal(subprocesses,0);
+});
